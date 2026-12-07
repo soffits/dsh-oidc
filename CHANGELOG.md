@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `@deepseek-ai/schemastery` is a peer dependency (`^3.18.5`) instead of a regular one, so installing or updating the plugin never puts a second copy of it under the plugin, which would stop its schemas matching the host's. The host provides it.
+
 ## 0.3.0-alpha.16
 
 - A Web message that waits in the queue and is then steered into the running turn (or edited) keeps its sender. DSH takes the waiting message out of the inbox and puts the same message back from a context with no sign-in, and the plugin had forgotten the sender on the way out, so the message reached the model with no principal and no sender notice. A prompt that leaves the inbox is now held for a short while and gets its first sender back when the same message returns; someone else steering or editing it doesn't change who wrote it.
