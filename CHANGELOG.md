@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0-alpha.17
+
 - `@deepseek-ai/schemastery` is a peer dependency (`^3.18.5`) instead of a regular one, so installing or updating the plugin never puts a second copy of it under the plugin, which would stop its schemas matching the host's. The host provides it.
 
 ## 0.3.0-alpha.16
