@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0-alpha.1
 
 - **Needs DSH 0.3** (`>=0.3.0-alpha.1 <0.4.0`); DSH 0.2 stays on 0.3.x of this plugin. DSH 0.3 removed `connection.authenticatedUrl()`, the launch-URL bootstrap the plugin used to hand a signed-in browser to DSH, and moved sign-in into authentication providers.
 - The plugin registers an authentication provider (`connection.authentication`): a request with a live OIDC session is admitted as that session's own owner Peer, created on first use. Sign-out, revocation and expiry (swept every minute) dispose the Peer, which ends its streams and closes the WebSockets admitted for it. The browser gets no DSH cookie from the plugin any more; the callback page continues straight to the app.
