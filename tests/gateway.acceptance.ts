@@ -210,7 +210,7 @@ async function startDsh(): Promise<void> {
     try {
       if ((await gateway('/auth/signin')).status === 200) return
     } catch {
-      // The gateway opens once DSH listens and minted its cookie.
+      // The gateway opens once DSH listens.
     }
     await delay(100)
   }
@@ -299,6 +299,11 @@ describe(
       expect(await upgrade('/api/remote.mux')).toMatch(/^HTTP\/1\.1 401/u)
       // A DSH cookie a client made up or kept from elsewhere is dropped, not trusted.
       expect((await gateway('/api/__missing__', { cookie: 'dsh-auth-x=forged' })).status).toBe(401)
+      expect((await gateway('/api/__missing__', { cookie: 'dsh-remote-x=forged' })).status).toBe(
+        401,
+      )
+      expect((await gateway('/?login=qr')).status).toBe(401)
+      expect((await gateway('/pairing/client.js')).status).toBe(401)
     })
 
     it('serves the manifest and the icons it lists to a cookieless phone, and nothing more', async () => {
@@ -324,7 +329,7 @@ describe(
         const page = await signIn(context)
         const cookies = await context.cookies(publicOrigin)
         expect(cookies.map((cookie) => cookie.name)).toContain(SESSION_COOKIE)
-        expect(cookies.filter((cookie) => cookie.name.startsWith('dsh-auth-'))).toEqual([])
+        expect(cookies.filter((cookie) => /^dsh-(?:auth|remote)-/u.test(cookie.name))).toEqual([])
         const api = await page.evaluate(async () => {
           const response = await fetch('/api/dsh-oidc/sessions')
           return {

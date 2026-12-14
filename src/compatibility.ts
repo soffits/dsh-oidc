@@ -8,8 +8,12 @@
  * that keeps them keeps working without a new plugin version.
  */
 export const REQUIRED_SEAMS = [
-  { service: 'webServer', member: 'register', use: 'exact /auth/* route registration' },
-  { service: 'connection', member: 'authenticatedUrl', use: 'native DSH cookie bootstrap' },
+  {
+    service: 'connection.authentication',
+    member: 'register',
+    use: 'sign-in through the OIDC session',
+  },
+  { service: 'connection', member: 'createPeer', use: 'one Peer per OIDC session' },
   { service: 'connection', member: 'fetch.register', use: 'sessions and status endpoints' },
   { service: 'credentials', member: 'resolve', use: 'client secret lookup' },
 ] as const

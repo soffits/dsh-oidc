@@ -39,10 +39,6 @@ export interface CredentialResolver {
   resolve(reference: CredentialRef): Promise<ResolvedCredential | undefined>
 }
 
-export interface NativeConnectionLauncher {
-  authenticatedUrl(baseUrl: string): string
-}
-
 function header(req: IncomingMessage, name: string): string | undefined {
   const value = req.headers[name]
   return typeof value === 'string' ? value : undefined
@@ -204,7 +200,6 @@ export class OidcAdmission {
   constructor(
     private readonly config: ResolvedConfig,
     private readonly credentials: CredentialResolver,
-    private readonly connection: NativeConnectionLauncher,
     private readonly protocol: OidcProtocol,
     private readonly logger: AdmissionLogger,
     persistence?: SessionPersistence,
@@ -341,17 +336,10 @@ export class OidcAdmission {
         session: session.id,
         ...where,
       })
-      // The callback arrives on a navigation started by the provider's site, so
-      // a plain redirect keeps the whole chain cross-site and the browser never
-      // sends DSH's SameSite=Strict native cookie after the token exchange.
-      // A same-origin page that starts a fresh navigation makes it same-site.
-      // In gateway mode the browser never holds DSH's cookie: the gateway adds
-      // its own on the way in, so the page continues to the app itself.
-      const next =
-        this.config.mode === 'gateway'
-          ? this.config.publicOrigin.href
-          : this.connection.authenticatedUrl(this.config.publicOrigin.href)
-      bootstrapPage(res, next, [
+      // The callback arrives on a navigation started by the provider's site;
+      // a same-origin page that starts a fresh navigation makes the first
+      // request to the app same-site.
+      bootstrapPage(res, this.config.publicOrigin.href, [
         secureCookie(SESSION_COOKIE, session.value, this.config.sessionMaxAgeSeconds),
         expiredCookie(TRANSACTION_COOKIE),
       ])

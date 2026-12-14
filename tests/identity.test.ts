@@ -1,8 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import * as connectionPlugin from '@deepseek-ai/dsh-client-connection'
-import { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import {
   REQUEST_IDENTITY_SERVICE,
   applyRequestIdentity,
@@ -11,6 +9,7 @@ import {
 } from '../src/identity.js'
 import type { Principal } from '../src/policy.js'
 import { SESSION_COOKIE, readCookie } from '../src/state.js'
+import { realHost } from './support/real-host.js'
 
 const ISSUER = 'https://id.example'
 const ALICE: Principal = {
@@ -110,7 +109,7 @@ describe('applyRequestIdentity', () => {
   })
 })
 
-describe('with the real DSH Connection and web server', () => {
+describe('with the real DSH Connection, web server and token login', () => {
   let root: Context | undefined
   afterEach(async () => {
     await root?.fiber.dispose()
@@ -118,20 +117,10 @@ describe('with the real DSH Connection and web server', () => {
   })
 
   it('a plugin Fetch route under /api sees the identity of the browser that called it', async () => {
-    root = new Context()
-    const records = new Map<string, unknown>()
-    root.provide('credentials')
-    root.set('credentials', {
-      async modifyRecord(key: string, mutate: (current: unknown) => Promise<unknown>) {
-        const next = await mutate(records.get(key))
-        if (next !== undefined) records.set(key, next)
-        return records.get(key)
-      },
-    })
-    await root.plugin(WebServer, { host: '127.0.0.1', port: 0 })
-    await root.plugin(connectionPlugin, {})
-    root.provide(REQUEST_IDENTITY_SERVICE, applyRequestIdentity(root, principalOf))
+    const host = await realHost(SESSIONS)
+    root = host.root
     const ctx = root
+    ctx.provide(REQUEST_IDENTITY_SERVICE, applyRequestIdentity(ctx, principalOf))
     ctx.connection.fetch.register({
       path: '/api/example/whoami',
       methods: ['GET'],
@@ -142,28 +131,18 @@ describe('with the real DSH Connection and web server', () => {
         return Response.json({ id: identity?.id ?? null })
       },
     })
-    ctx.webServer.registerFallback((req, res) => {
-      if (ctx.connection.authorizeIndex(req, res)) res.end('index')
-    })
-    const origin = ctx.webServer.getOrigin()
-    const bootstrap = await fetch(ctx.connection.authenticatedUrl(`${origin}/`), {
-      redirect: 'manual',
-    })
-    const nativeCookie = (bootstrap.headers.get('set-cookie') ?? '').split(';', 1)[0] ?? ''
-    expect(nativeCookie).toMatch(/^dsh-auth-/u)
-
-    const whoami = async (oidc?: string) => {
-      const response = await fetch(`${origin}/api/example/whoami`, {
-        headers: {
-          cookie: oidc === undefined ? nativeCookie : `${nativeCookie}; ${SESSION_COOKIE}=${oidc}`,
-        },
-      })
-      expect(response.status).toBe(200)
-      return ((await response.json()) as { id: string | null }).id
+    const whoami = async (cookie: string) => {
+      const response = await fetch(`${host.origin}/api/example/whoami`, { headers: { cookie } })
+      return response.status === 200
+        ? ((await response.json()) as { id: string | null }).id
+        : response.status
     }
-    expect(await whoami('token-alice')).toBe(ALICE.subject)
-    expect(await whoami('token-bob')).toBe(BOB.subject)
-    expect(await whoami()).toBeNull()
-    expect(await whoami('token-unknown')).toBeNull()
+    expect(await whoami(`${SESSION_COOKIE}=token-alice`)).toBe(ALICE.subject)
+    expect(await whoami(`${SESSION_COOKIE}=token-bob`)).toBe(BOB.subject)
+    expect(await whoami(`${host.tokenCookie}; ${SESSION_COOKIE}=token-bob`)).toBe(BOB.subject)
+    expect(await whoami(host.tokenCookie)).toBeNull()
+    expect(await whoami(`${SESSION_COOKIE}=token-unknown`)).toBe(401)
+    expect(await whoami('')).toBe(401)
+    expect(host.peers.size).toBe(2)
   })
 })

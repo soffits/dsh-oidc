@@ -518,8 +518,8 @@ function directDsh(
   })
 }
 
-/** DSH's own cookie for its loopback listen address, from its launch URL. */
-function localNativeCookie(): Promise<string> {
+/** DSH's own token-login cookie for `host` (its loopback address by default), from its launch URL. */
+function nativeCookie(host = `127.0.0.1:${String(dshPort)}`): Promise<string> {
   if (launchToken === '') throw new Error('launch token was not captured at sign-in')
   return new Promise((resolve, reject) => {
     const request = httpRequest(
@@ -527,7 +527,7 @@ function localNativeCookie(): Promise<string> {
         host: '127.0.0.1',
         port: dshPort,
         path: `/?token=${encodeURIComponent(launchToken)}`,
-        headers: { Host: `127.0.0.1:${String(dshPort)}` },
+        headers: { Host: host },
         signal: AbortSignal.timeout(2_000),
       },
       (response) => {
@@ -536,9 +536,7 @@ function localNativeCookie(): Promise<string> {
           .map((value) => value.split(';', 1)[0]!)
           .find((value) => value.startsWith('dsh-auth-'))
         if (cookie === undefined)
-          reject(
-            new Error(`no native cookie for the loopback address (${String(response.statusCode)})`),
-          )
+          reject(new Error(`no native cookie for ${host} (${String(response.statusCode)})`))
         else resolve(cookie)
       },
     )
@@ -844,7 +842,7 @@ describe(
         expect((await deniedCallback).status()).toBe(403)
         await deniedPage.waitForURL(`${publicOrigin}/auth/callback**`, { waitUntil: 'load' })
         const cookies = await deniedContext.cookies(publicOrigin)
-        expect(cookies.some((cookie) => cookie.name.startsWith('dsh-auth-'))).toBe(false)
+        expect(cookies.some((cookie) => /^dsh-(?:auth|remote)-/u.test(cookie.name))).toBe(false)
         expect(cookies.some((cookie) => cookie.name === '__Host-dsh-oidc-session')).toBe(false)
         // Navigations reach the bundled sign-in page instead of a plain 401.
         expect((await deniedPage.goto(`${publicOrigin}/`))?.status()).toBe(200)
@@ -855,18 +853,16 @@ describe(
       }
     })
 
-    it('uses the real browser for OIDC, native bootstrap, root, API, upload, and WebSocket', async () => {
+    it('uses the real browser for OIDC sign-in, root, API, upload, and WebSocket', async () => {
       if (page === undefined || context === undefined) throw new Error('browser context absent')
-      // Provider page -> callback page -> native token exchange -> clean root.
-      // Every hop after the provider is a same-site navigation, which is what
-      // lets the browser send DSH's SameSite=Strict cookie on the last one.
+      // Provider page -> callback page -> clean root, signed in to DSH by the
+      // plugin's session alone.
       const callback = page.waitForResponse((r) =>
         r.url().startsWith(`${publicOrigin}/auth/callback`),
       )
       await page.goto(`${publicOrigin}/auth/login`)
       const bootstrap = /content="0;url=([^"]+)"/u.exec(await (await callback).text())?.[1]
-      launchToken =
-        new URL(bootstrap?.replaceAll('&amp;', '&') ?? publicOrigin).searchParams.get('token') ?? ''
+      expect(bootstrap).toBe(`${publicOrigin}/`)
       await page.waitForURL(`${publicOrigin}/`, { waitUntil: 'domcontentloaded' })
       const root = await page.reload({ waitUntil: 'domcontentloaded' })
       expect(root?.status()).toBe(200)
@@ -874,21 +870,14 @@ describe(
       expect(await page.title()).toBe('DeepSeek Harness')
       const cookies = await context.cookies(publicOrigin)
       expect(cookies.some((cookie) => cookie.name === '__Host-dsh-oidc-session')).toBe(true)
-      const nativeCookies = cookies.filter((cookie) => cookie.name.startsWith('dsh-auth-'))
-      expect(nativeCookies.length).toBeGreaterThan(0)
-      expect(
-        nativeCookies.every(
-          (cookie) =>
-            cookie.secure && cookie.httpOnly && cookie.sameSite === 'Strict' && cookie.path === '/',
-        ),
-      ).toBe(true)
+      expect(cookies.filter((cookie) => /^dsh-(?:auth|remote)-/u.test(cookie.name))).toEqual([])
       const outer = cookies.find((cookie) => cookie.name === '__Host-dsh-oidc-session')
       expect(outer).toMatchObject({ secure: true, httpOnly: true, sameSite: 'Lax', path: '/' })
       expect(clientSecretUsed).toBe(true)
 
       const ownerResults = await page.evaluate(
         async ({ assetPath, workspacePath }) => {
-          async function rpc(method: string, request: Record<string, string>) {
+          async function rpc(method: string, request?: Record<string, string>) {
             const response = await fetch(`/api/${method}`, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
@@ -896,7 +885,7 @@ describe(
                 type: 'client-request',
                 rpcId: `acceptance-${method}`,
                 method,
-                payload: { args: { request } },
+                payload: { args: request === undefined ? {} : { request } },
               }),
             })
             const envelope = (await response.json()) as {
@@ -905,6 +894,9 @@ describe(
             if (!envelope.result.ok)
               throw new Error(`synthetic workspace RPC failed: ${JSON.stringify(envelope)}`)
             return envelope.result
+          }
+          const loginUrl = (await rpc('remoteConnection/loginUrl')) as unknown as {
+            value: string
           }
           const workspace = await rpc('workspace/create', { path: workspacePath })
           const renamed = await rpc('workspace/rename', {
@@ -922,6 +914,7 @@ describe(
             },
           )
           return {
+            loginUrl: loginUrl.value,
             workspace,
             renamed,
             assetStatus: asset.status,
@@ -935,6 +928,10 @@ describe(
         },
         { assetPath: realAssetPath, workspacePath: join(stackRoot, 'workspace') },
       )
+      // A signed-in owner can read DSH's launch URL from its settings, as the
+      // remote-connection panel does; the next test uses it to mint DSH's own cookie.
+      launchToken = new URL(ownerResults.loginUrl).searchParams.get('token') ?? ''
+      expect(launchToken).not.toBe('')
       expect(ownerResults.workspace).toMatchObject({
         ok: true,
         value: { workspace: { path: join(stackRoot, 'workspace') } },
@@ -979,11 +976,9 @@ describe(
         throw new Error('browser context absent')
       }
       const allCookies = await context.cookies(publicOrigin)
-      const nativeCookies = allCookies.filter((cookie) => cookie.name.startsWith('dsh-auth-'))
-      expect(nativeCookies.length).toBeGreaterThan(0)
-      nativeCookieHeader = nativeCookies
-        .map((cookie) => `${cookie.name}=${cookie.value}`)
-        .join('; ')
+      // DSH's own token-login cookie for the public host, as a browser that
+      // opened the launch URL through the proxy would hold.
+      nativeCookieHeader = await nativeCookie(`dsh.test:${String(publicPort)}`)
       expect((await directDsh('/', nativeCookieHeader)).status).toBe(200)
       // DSH's own cookie alone no longer reaches /api: the plugin's guard in
       // connection/request also wants a live OIDC session.
@@ -992,7 +987,7 @@ describe(
       // address gets through as that person, with DSH's cookie for that address,
       // but a request naming the public host, as Caddy forwards it, does not,
       // even without the client address header.
-      const localCookie = await localNativeCookie()
+      const localCookie = await nativeCookie()
       const local = await directDsh('/api/dsh-oidc/status', localCookie, { asLocal: true })
       expect(local.status).toBe(200)
       expect((JSON.parse(local.body) as { localPerson?: string }).localPerson).toBe(
@@ -1022,7 +1017,20 @@ describe(
       const staleContext = await browser.newContext({ ignoreHTTPSErrors: true })
       try {
         // Replay both the native cookie and the revoked outer session, not just a missing session.
-        await staleContext.addCookies(allCookies)
+        const [nativeName, nativeValue] = nativeCookieHeader.split('=', 2) as [string, string]
+        await staleContext.addCookies([
+          ...allCookies,
+          {
+            name: nativeName,
+            value: nativeValue,
+            domain: 'dsh.test',
+            path: '/',
+            expires: -1,
+            secure: true,
+            httpOnly: true,
+            sameSite: 'Strict',
+          },
+        ])
         const stalePage = await staleContext.newPage()
         const denied = await stalePage.goto(`${publicOrigin}/`, { waitUntil: 'domcontentloaded' })
         // Navigations reach the bundled sign-in page instead of a plain 401.

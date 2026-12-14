@@ -15,7 +15,7 @@ export interface Actor {
  * where, ending sessions, and a read-only summary of the configuration.
  *
  * They are DSH Fetch routes on the shared `/api` channel, so DSH's own
- * admission runs first (Host fence and launch-token cookie, owner Peers only),
+ * admission runs first (Host fence and a sign-in provider, owner Peers only),
  * then this plugin's `/api` guard, and each handler checks the caller's OIDC
  * session again. Every signed-in person is a full DSH owner, so anyone signed
  * in may end anyone's session; that is a convenience, not a privilege line.

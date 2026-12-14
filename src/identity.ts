@@ -6,8 +6,8 @@ import type { Principal } from './policy.js'
  * Request identity: tell other plugins which signed-in person made the
  * current Web request.
  *
- * DSH admits every browser as one shared owner Peer, so a plugin's `/api`
- * Fetch route or RPC handler cannot tell two people apart. This plugin can:
+ * Every Peer DSH admits from a browser speaks for the same owner principal,
+ * so a plugin's `/api` Fetch route or RPC handler cannot tell two people apart. This plugin can:
  * `connection/request` wraps every authenticated `/api` request, and the
  * request's own OIDC session names a verified principal. The rest of that
  * request runs inside an AsyncLocalStorage scope holding it, and

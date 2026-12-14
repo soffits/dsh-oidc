@@ -118,7 +118,7 @@ describe('local access through apply()', () => {
       logger: { info: vi.fn(), warn: vi.fn() },
       webServer: { register: () => () => undefined },
       connection: {
-        authenticatedUrl: (url: string) => url,
+        createPeer: () => ({}),
         fetch: {
           register: (route: (typeof fetchRoutes)[number]) => {
             fetchRoutes.push(route)
@@ -126,8 +126,11 @@ describe('local access through apply()', () => {
           },
         },
       },
+      'connection.authentication': { register: () => async () => undefined },
       credentials: { resolve: async () => undefined },
-      on: (_name: string, listener: Listener) => listeners.push(listener),
+      on: (name: string, listener: Listener) => {
+        if (name === 'connection/request') listeners.push(listener)
+      },
       emit: () => undefined,
       provide: (_name: string, value: RequestIdentityService) => {
         service = value

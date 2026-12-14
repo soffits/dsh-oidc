@@ -1,8 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import * as connectionPlugin from '@deepseek-ai/dsh-client-connection'
-import { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import type { Principal } from '../src/policy.js'
 import {
   MAX_PARKED_SENDERS,
@@ -16,6 +14,7 @@ import {
   type SenderStepDecision,
 } from '../src/sender.js'
 import { SESSION_COOKIE, readCookie } from '../src/state.js'
+import { realHost } from './support/real-host.js'
 
 const ISSUER = 'https://id.example'
 const ALICE: Principal = {
@@ -353,7 +352,7 @@ describe('sender context listeners', () => {
   })
 })
 
-describe('with the real DSH Connection and web server', () => {
+describe('with the real DSH Connection, web server and token login', () => {
   let root: Context | undefined
   afterEach(async () => {
     await root?.fiber.dispose()
@@ -361,18 +360,8 @@ describe('with the real DSH Connection and web server', () => {
   })
 
   it('reads the sender from the /api request that admitted the prompt', async () => {
-    root = new Context()
-    const records = new Map<string, unknown>()
-    root.provide('credentials')
-    root.set('credentials', {
-      async modifyRecord(key: string, mutate: (current: unknown) => Promise<unknown>) {
-        const next = await mutate(records.get(key))
-        if (next !== undefined) records.set(key, next)
-        return records.get(key)
-      },
-    })
-    await root.plugin(WebServer, { host: '127.0.0.1', port: 0 })
-    await root.plugin(connectionPlugin, {})
+    const host = await realHost(SESSIONS)
+    root = host.root
     applySenderContext(root, principalOf, CLOCK)
     const ctx = root
     const prompts: SenderMessage[] = []
@@ -396,22 +385,12 @@ describe('with the real DSH Connection and web server', () => {
         return { ok: true, value: { accepted: true } }
       },
     )
-    ctx.webServer.registerFallback((req, res) => {
-      if (ctx.connection.authorizeIndex(req, res)) res.end('index')
-    })
-    const origin = ctx.webServer.getOrigin()
-    const bootstrap = await fetch(ctx.connection.authenticatedUrl(`${origin}/`), {
-      redirect: 'manual',
-    })
-    const nativeCookie = (bootstrap.headers.get('set-cookie') ?? '').split(';', 1)[0] ?? ''
-    expect(nativeCookie).toMatch(/^dsh-auth-/u)
-
     const send = (oidc?: string) =>
-      fetch(`${origin}/api/session/prompt`, {
+      fetch(`${host.origin}/api/session/prompt`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          cookie: oidc === undefined ? nativeCookie : `${nativeCookie}; ${SESSION_COOKIE}=${oidc}`,
+          cookie: oidc === undefined ? host.tokenCookie : `${SESSION_COOKIE}=${oidc}`,
         },
         body: JSON.stringify({
           type: 'client-request',

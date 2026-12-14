@@ -122,13 +122,7 @@ function harness(): {
     warn: (message) => messages.push(message),
   }
   return {
-    admission: new OidcAdmission(
-      config,
-      credentials,
-      { authenticatedUrl: (origin) => `${origin}?token=native-bootstrap` },
-      protocol,
-      logger,
-    ),
+    admission: new OidcAdmission(config, credentials, protocol, logger),
     protocol,
     messages,
   }
@@ -225,7 +219,6 @@ describe('OIDC route admission', () => {
     const admission = new OidcAdmission(
       direct,
       { resolve: vi.fn(async () => undefined) },
-      { authenticatedUrl: (origin) => origin },
       new FakeProtocol(),
       { info: () => undefined, warn: () => undefined },
     )
@@ -320,7 +313,6 @@ describe('OIDC route admission', () => {
         trustedProxies: ['172.18.0.0/16', 'fd00::5'],
       }),
       { resolve: vi.fn(async () => ({ value: 'rotating-secret', source: 'test' })) },
-      { authenticatedUrl: (origin) => origin },
       protocol,
       { info: () => undefined, warn: () => undefined },
     )
@@ -372,7 +364,6 @@ describe('OIDC route admission', () => {
     const admission = new OidcAdmission(
       config,
       { resolve: vi.fn(async () => undefined) },
-      { authenticatedUrl: (origin) => origin },
       protocol,
       { info: (message) => messages.push(message), warn: (message) => messages.push(message) },
     )
@@ -424,7 +415,7 @@ describe('OIDC route admission', () => {
     }
   })
 
-  it('runs one-use authorization and bootstraps the unchanged native DSH connection', async () => {
+  it('runs one-use authorization and continues to the app on a same-origin page', async () => {
     const { admission, protocol, messages } = harness()
     const started = await login(admission)
     expect(started.captured.status).toBe(303)
@@ -439,12 +430,10 @@ describe('OIDC route admission', () => {
       request('GET', `/auth/callback?code=code&state=${started.state}`, { cookie: started.cookie }),
       callback.value,
     )
-    // A same-origin page, not a redirect, so the follow-up navigation is
-    // same-site and the browser sends DSH's SameSite=Strict native cookie.
     expect(callback.captured.status).toBe(200)
     expect(callback.captured.headers?.location).toBeUndefined()
     expect(String(callback.captured.body)).toContain(
-      'http-equiv="refresh" content="0;url=https://dsh.example/?token=native-bootstrap"',
+      'http-equiv="refresh" content="0;url=https://dsh.example/"',
     )
     const session = cookieFrom(callback.captured.headers, SESSION_COOKIE)
     expect(session).not.toContain('allowed')
@@ -549,7 +538,7 @@ describe('OIDC route admission', () => {
     expect(String(body.csrf)).toMatch(/^[A-Za-z0-9_-]{43}$/u)
     // No subject, issuer, groups, session bearer, or provider token reaches the browser.
     const text = String(ok.captured.body)
-    expect(text).not.toMatch(/allowed|issuer|native-bootstrap|rotating-secret|nonce|verifier/u)
+    expect(text).not.toMatch(/allowed|issuer|token=|rotating-secret|nonce|verifier/u)
     expect(text).not.toContain(session.split('=')[1])
 
     // The CSRF value it hands out is the one logout accepts.
@@ -672,7 +661,6 @@ describe('OIDC route admission', () => {
     const admission = new OidcAdmission(
       bare,
       { resolve: vi.fn(async () => ({ value: 'rotating-secret', source: 'test' })) },
-      { authenticatedUrl: (origin) => `${origin}?token=native-bootstrap` },
       protocol,
       { info: () => undefined, warn: () => undefined },
     )

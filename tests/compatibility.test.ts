@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
+import type {
+  ConnectionAuthentication,
+  HostConnectionHandle,
+} from '@deepseek-ai/dsh-client-connection'
 import type { CredentialProvider } from '@deepseek-ai/dsh-credentials'
-import type { WebRoute, WebServer } from '@deepseek-ai/dsh-host-webserver'
+import type {} from '@deepseek-ai/dsh-host-webserver'
+import type { PeerScope } from '@deepseek-ai/dsh-client-connection'
 import { apply, inject, name } from '../src/index.js'
+import type { SessionPeers } from '../src/provider.js'
 import {
   REQUIRED_SEAMS,
   RuntimeCompatibilityError,
@@ -15,16 +20,17 @@ import {
 type Assert<T extends true> = T
 export type SeamTypes = [
   Assert<
-    HostConnectionHandle['authenticatedUrl'] extends (baseUrl: string) => string ? true : false
-  >,
-  Assert<
-    Parameters<WebServer['register']>[0] extends infer R
-      ? WebRoute extends R
-        ? true
-        : false
+    ConnectionAuthentication['register'] extends (provider: SessionPeers) => () => Promise<void>
+      ? true
       : false
   >,
-  Assert<ReturnType<WebServer['register']> extends () => void ? true : false>,
+  Assert<
+    HostConnectionHandle['createPeer'] extends (options: {
+      principal: { kind: 'owner' }
+    }) => PeerScope
+      ? true
+      : false
+  >,
   Assert<
     CredentialProvider['resolve'] extends (...args: never[]) => Promise<unknown> ? true : false
   >,
@@ -39,11 +45,12 @@ export type SeamTypes = [
 function host(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     effect: () => undefined,
-    webServer: { register: () => () => undefined },
+    webServer: {},
     connection: {
-      authenticatedUrl: (url: string) => url,
+      createPeer: () => ({}),
       fetch: { register: () => async () => undefined },
     },
+    'connection.authentication': { register: () => async () => undefined },
     credentials: { resolve: async () => undefined },
     on: () => undefined,
     provide: () => () => undefined,
@@ -61,10 +68,11 @@ const config = {
 describe('DSH host seam check', () => {
   it('exposes the Cordis plugin shape', () => {
     expect(name).toBe('soffits-oidc')
-    expect(inject).toEqual(['webServer', 'connection', 'credentials'])
+    expect(inject).toEqual(['webServer', 'connection', 'connection.authentication', 'credentials'])
     expect(typeof apply).toBe('function')
+    // The web server is injected for its request event, which has no member to check.
     expect([...new Set(REQUIRED_SEAMS.map(({ service }) => service))].sort()).toEqual(
-      [...inject].sort(),
+      inject.filter((service) => service !== 'webServer').sort(),
     )
   })
 
@@ -77,7 +85,7 @@ describe('DSH host seam check', () => {
     ] as const) {
       expect(manifest.peerDependencies[peer]).toBe(manifest.engines.dsh)
     }
-    expect(manifest.engines.dsh).toMatch(/^>=0\.2\.1-rc\.1 <0\.3\.0-0$/u)
+    expect(manifest.engines.dsh).toMatch(/^>=0\.3\.0-alpha\.1 <0\.4\.0-0$/u)
   })
 
   it('accepts a host that provides every seam', () => {
@@ -85,16 +93,20 @@ describe('DSH host seam check', () => {
   })
 
   it.each([
-    ['webServer', { webServer: {} }, 'ctx.webServer.register()'],
     [
       'connection',
-      { connection: { authenticatedUrl: 'not-a-function', fetch: { register: () => undefined } } },
-      'authenticatedUrl',
+      { connection: { createPeer: 'not-a-function', fetch: { register: () => undefined } } },
+      'ctx.connection.createPeer()',
     ],
     [
       'connection fetch',
-      { connection: { authenticatedUrl: (url: string) => url } },
+      { connection: { createPeer: () => ({}) } },
       'ctx.connection.fetch.register()',
+    ],
+    [
+      'authentication',
+      { 'connection.authentication': undefined },
+      'ctx.connection.authentication.register()',
     ],
     ['credentials', { credentials: undefined }, 'ctx.credentials.resolve()'],
     ['effect', { effect: undefined }, 'ctx.effect()'],
@@ -119,53 +131,56 @@ describe('DSH host seam check', () => {
         throw new Error('service not ready')
       },
     })
-    expect(() => assertRuntimeCompatibility(ctx)).toThrow(/authenticatedUrl/u)
+    expect(() => assertRuntimeCompatibility(ctx)).toThrow(/createPeer/u)
     expect(() => assertRuntimeCompatibility(null)).toThrow(RuntimeCompatibilityError)
   })
 
   it('registers no route when a seam is missing', async () => {
-    const routes: unknown[] = []
+    const listened: string[] = []
     const ctx = host({
       connection: {},
-      webServer: { register: (route: unknown) => routes.push(route) },
+      on: (event: string) => listened.push(event),
     }) as unknown as Context
     await expect(apply(ctx, config)).rejects.toBeInstanceOf(RuntimeCompatibilityError)
-    expect(routes).toEqual([])
+    expect(listened).toEqual([])
   })
 
-  it('registers the complete exact authentication route set through the public webserver seam', async () => {
-    const routes: Array<{ kind: string; path: string }> = []
-    const effects: Array<() => void> = []
+  it('answers exactly its sign-in paths ahead of DSH routing and passes everything else on', async () => {
+    type Listener = (req: unknown, res: unknown, next: () => Promise<void>) => Promise<void>
+    const listeners = new Map<string, Listener>()
+    const effects: unknown[] = []
     const ctx = host({
       logger: {},
-      webServer: {
-        register(route: { kind: string; path: string }) {
-          routes.push(route)
-          return () => {
-            const index = routes.indexOf(route)
-            if (index !== -1) routes.splice(index, 1)
-          }
-        },
-      },
-      effect(factory: () => () => void) {
+      on: (event: string, listener: Listener) => listeners.set(event, listener),
+      effect(factory: () => unknown) {
         effects.push(factory())
       },
     }) as unknown as Context
 
     await apply(ctx, config)
 
-    expect(routes.map(({ kind, path }) => ({ kind, path }))).toEqual([
-      { kind: 'exact', path: '/auth/login' },
-      { kind: 'exact', path: '/auth/callback' },
-      { kind: 'exact', path: '/auth/check' },
-      { kind: 'exact', path: '/auth/signin' },
-      { kind: 'exact', path: '/_dsh-oidc/session' },
-      { kind: 'exact', path: '/auth/logout' },
+    const route = listeners.get('webserver/request')!
+    const answered = async (url: string) => {
+      let passed = false
+      const res = { writeHead: () => res, end: () => undefined }
+      await route({ url, method: 'OPTIONS', headers: { host: 'dsh.example' } }, res, async () => {
+        passed = true
+      })
+      return !passed
+    }
+    for (const path of [
+      '/auth/login',
+      '/auth/callback?code=x',
+      '/auth/check',
+      '/auth/signin',
+      '/_dsh-oidc/session',
+      '/auth/logout',
     ])
-    // Six web routes plus the three /api/dsh-oidc Fetch routes.
-    expect(effects).toHaveLength(9)
-    for (const dispose of effects) dispose()
-    expect(routes).toEqual([])
+      expect(await answered(path), path).toBe(true)
+    for (const path of ['/', '/auth/other', '/auth/login/', '/x/../auth/login', '/api/x'])
+      expect(await answered(path), path).toBe(false)
+    // The session Peers, the authentication provider and the three /api/dsh-oidc Fetch routes.
+    expect(effects).toHaveLength(5)
   })
 
   it('always provides requestIdentity, guards /api by default, and listens for prompts only when senderContext is on', async () => {
@@ -183,14 +198,21 @@ describe('DSH host seam check', () => {
       }) as unknown as Context
     await apply(make(), { ...config, requireSessionOnApi: false })
     expect(provided).toEqual(['requestIdentity'])
-    expect(listened).toEqual(['connection/request'])
+    expect(listened).toEqual(['webserver/request', 'webserver/upgrade', 'connection/request'])
     listened.length = 0
     // The /api guard adds one more connection/request listener, on by default.
     await apply(make(), config)
-    expect(listened).toEqual(['connection/request', 'connection/request'])
+    expect(listened).toEqual([
+      'webserver/request',
+      'webserver/upgrade',
+      'connection/request',
+      'connection/request',
+    ])
     listened.length = 0
     await apply(make(), { ...config, senderContext: true })
     expect(listened).toEqual([
+      'webserver/request',
+      'webserver/upgrade',
       'connection/request',
       'connection/request',
       'connection/request',
@@ -202,11 +224,11 @@ describe('DSH host seam check', () => {
 
   it('takes a bare bundle row from the environment and registers nothing when it is incomplete', async () => {
     const saved = { ...process.env }
-    const routes: unknown[] = []
+    const routes: string[] = []
     const info: string[] = []
     const ctx = host({
       logger: { info: (message: string) => info.push(message) },
-      webServer: { register: (route: unknown) => routes.push(route) },
+      on: (event: string) => routes.push(event),
       effect: (factory: () => unknown) => factory(),
     }) as unknown as Context
     try {
@@ -221,7 +243,7 @@ describe('DSH host seam check', () => {
         DSH_OIDC_ALLOWED_SUBJECTS: '["operator"]',
       })
       await apply(ctx, undefined)
-      expect(routes).toHaveLength(6)
+      expect(routes).toContain('webserver/request')
       expect(info.join('\n')).toContain('issuer, clientId, publicOrigin, allowedSubjects')
       expect(info.join('\n')).not.toContain('operator')
     } finally {
@@ -236,22 +258,19 @@ describe('gateway mode wiring', () => {
   const gateway = { ...config, mode: 'gateway' as const, gatewayListen: '127.0.0.1:39999' }
 
   it('refuses to start while DSH itself listens beyond loopback', async () => {
-    const routes: unknown[] = []
+    const listened: string[] = []
     const ctx = host({
       logger: { info: () => undefined, warn: () => undefined },
-      webServer: {
-        host: '0.0.0.0',
-        getOrigin: () => 'http://0.0.0.0:3080',
-        register: (route: unknown) => routes.push(route),
-      },
+      webServer: { host: '0.0.0.0', getOrigin: () => 'http://0.0.0.0:3080' },
+      on: (event: string) => listened.push(event),
     }) as unknown as Context
     await expect(apply(ctx, gateway)).rejects.toThrow(/loopback/u)
-    expect(routes).toEqual([])
+    expect(listened).toEqual([])
   })
 
   it('names a DSH without getOrigin as unsupported', async () => {
     const ctx = host({
-      webServer: { host: '127.0.0.1', register: () => () => undefined },
+      webServer: { host: '127.0.0.1' },
     }) as unknown as Context
     await expect(apply(ctx, gateway)).rejects.toBeInstanceOf(RuntimeCompatibilityError)
   })

@@ -20,17 +20,18 @@ import type { SessionEndReason, SessionSummary, SessionView } from './state.js'
  * DSH's web server moves to loopback and this listener takes the public
  * address. Every request and WebSocket upgrade passes one decision: the
  * plugin's sign-in routes are answered here, GET and HEAD of the configured
- * public files (manifest, app icons) go through without DSH's cookie, and
- * everything else, every upgrade included, needs a live session of this
- * plugin or gets the sign-in redirect (navigations) or 401. Signed-in traffic
- * is streamed to DSH's loopback origin with DSH's own cookie added, which the
- * gateway mints itself, so browsers never hold DSH's 30-day credential or see
- * its launch token. Sockets and long responses are tracked per session and
- * closed when the session ends, so signing out or revoking cuts live
- * WebSockets and event streams too.
+ * public files (manifest, app icons) go through, and everything else, every
+ * upgrade included, needs a live session of this plugin or gets the sign-in
+ * redirect (navigations) or 401. Traffic is streamed to DSH's loopback origin,
+ * where the plugin's authentication provider admits it by the same session
+ * cookie. DSH's own credential cookies (launch-token and paired-device logins)
+ * are removed in both directions, so through the gateway the plugin's session
+ * is the only credential DSH ever sees. Sockets and long responses are
+ * tracked per session and closed when the session ends, so signing out or
+ * revoking cuts live WebSockets and event streams too.
  *
  * Only public DSH APIs are used: `webServer.getOrigin()` to find the loopback
- * listener and `connection.authenticatedUrl()` for the cookie exchange.
+ * listener.
  */
 
 /** Hop-by-hop headers (RFC 9110 7.6.1) plus the old proxy ones; never forwarded. */
@@ -46,7 +47,7 @@ const HOP_BY_HOP = new Set([
   'upgrade',
 ])
 
-const NATIVE_COOKIE_PREFIX = 'dsh-auth-'
+const NATIVE_COOKIE_PREFIXES = ['dsh-auth-', 'dsh-remote-'] as const
 const CLIENT_IP_HEADER = 'x-dsh-oidc-client-ip'
 
 const SECURITY_HEADERS = {
@@ -54,13 +55,6 @@ const SECURITY_HEADERS = {
   'referrer-policy': 'no-referrer',
   'x-content-type-options': 'nosniff',
 } as const
-
-/** How often the gateway renews DSH's cookie; DSH's own minimum lifetime is one day. */
-export const NATIVE_COOKIE_REFRESH_MILLISECONDS = 6 * 60 * 60 * 1000
-/** Retry after a failed cookie exchange. */
-export const NATIVE_COOKIE_RETRY_MILLISECONDS = 30_000
-/** How often expired sessions are swept, which closes their connections. */
-export const SWEEP_MILLISECONDS = 60_000
 
 export interface GatewayLogger {
   info(message: string): void
@@ -82,13 +76,8 @@ export interface GatewayHost {
   /** Remember the address for the in-process routes. */
   markClientIp(req: IncomingMessage, ip: string): void
   onSessionEnd(listener: (session: SessionSummary, reason: SessionEndReason) => void): () => void
-  sweep(): void
   /** DSH's loopback origin, such as `http://127.0.0.1:3081`. */
   upstream(): URL
-  /** DSH's launch-token URL for `base`. */
-  authenticatedUrl(base: string): string
-  /** The public `Host` value DSH's fence and cookie are bound to. */
-  readonly publicHost: string
   /** Static files that load without a session. */
   readonly publicPaths: PublicPaths
 }
@@ -117,20 +106,22 @@ function connectionTokens(headers: IncomingHttpHeaders): Set<string> {
   )
 }
 
-/** Drop every `dsh-auth-*` cookie a client sent, then add the gateway's own. */
-export function rewriteCookie(raw: string | undefined, native: string | undefined): string {
-  const kept = (raw ?? '')
-    .split(';')
-    .map((segment) => segment.trim())
-    .filter((segment) => segment !== '' && !segment.startsWith(NATIVE_COOKIE_PREFIX))
-  if (native !== undefined) kept.push(native)
-  return kept.join('; ')
+function nativeCookie(pair: string): boolean {
+  return NATIVE_COOKIE_PREFIXES.some((prefix) => pair.startsWith(prefix))
 }
 
-/** Request headers for DSH: hop-by-hop gone, client native cookies replaced, client IP set. */
+/** Drop every DSH credential cookie (`dsh-auth-*`, `dsh-remote-*`) a client sent. */
+export function rewriteCookie(raw: string | undefined): string {
+  return (raw ?? '')
+    .split(';')
+    .map((segment) => segment.trim())
+    .filter((segment) => segment !== '' && !nativeCookie(segment))
+    .join('; ')
+}
+
+/** Request headers for DSH: hop-by-hop gone, client DSH cookies dropped, client IP set. */
 export function upstreamHeaders(
   headers: IncomingHttpHeaders,
-  native: string | undefined,
   clientIp: string | undefined,
   upgrade = false,
 ): OutgoingHttpHeaders {
@@ -143,7 +134,6 @@ export function upstreamHeaders(
   }
   const cookie = rewriteCookie(
     Array.isArray(headers.cookie) ? headers.cookie.join('; ') : headers.cookie,
-    native,
   )
   if (cookie !== '') out.cookie = cookie
   if (clientIp !== undefined) out[CLIENT_IP_HEADER] = clientIp
@@ -162,7 +152,7 @@ export function downstreamHeaders(headers: IncomingHttpHeaders): OutgoingHttpHea
     if (value === undefined || HOP_BY_HOP.has(name) || drop.has(name)) continue
     if (name === 'set-cookie') {
       const kept = (Array.isArray(value) ? value : [value]).filter(
-        (cookie) => !cookie.trimStart().startsWith(NATIVE_COOKIE_PREFIX),
+        (cookie) => !nativeCookie(cookie.trimStart()),
       )
       if (kept.length > 0) out[name] = kept
       continue
@@ -185,17 +175,8 @@ function plain(res: ServerResponse, status: number, body: string): void {
   res.end(res.req.method === 'HEAD' ? undefined : body)
 }
 
-/** Parse one `Set-Cookie` value into `name=value`. */
-function cookiePair(setCookie: string): string | undefined {
-  const pair = setCookie.split(';', 1)[0]?.trim()
-  return pair !== undefined && pair.includes('=') ? pair : undefined
-}
-
 export class Gateway {
   private server: Server | undefined
-  private native: string | undefined
-  private refreshTimer: NodeJS.Timeout | undefined
-  private sweepTimer: NodeJS.Timeout | undefined
   private readonly live = new Map<string, Set<Duplex>>()
   private disposeEnd: (() => void) | undefined
 
@@ -206,16 +187,11 @@ export class Gateway {
     private readonly tls?: GatewayTls,
   ) {}
 
-  /** Mint DSH's cookie, then open the public listener. */
+  /** Open the public listener. */
   async start(): Promise<void> {
-    await this.refreshNative()
     this.disposeEnd = this.host.onSessionEnd((session) => {
       this.close(session.id)
     })
-    this.sweepTimer = setInterval(() => {
-      this.host.sweep()
-    }, SWEEP_MILLISECONDS)
-    this.sweepTimer.unref()
     const handler = (req: IncomingMessage, res: ServerResponse) => {
       this.request(req, res)
     }
@@ -248,8 +224,6 @@ export class Gateway {
 
   /** Close the listener and every connection through it. */
   async stop(): Promise<void> {
-    clearTimeout(this.refreshTimer)
-    clearInterval(this.sweepTimer)
     this.disposeEnd?.()
     for (const sockets of this.live.values()) for (const socket of sockets) socket.destroy()
     this.live.clear()
@@ -269,61 +243,6 @@ export class Gateway {
   /** Sockets currently tracked for a session; for tests and diagnostics. */
   liveCount(sessionId: string): number {
     return this.live.get(sessionId)?.size ?? 0
-  }
-
-  /** Exchange DSH's launch token for its browser cookie, on the loopback listener. */
-  async refreshNative(): Promise<void> {
-    clearTimeout(this.refreshTimer)
-    try {
-      this.native = await this.exchange()
-      this.refreshTimer = setTimeout(
-        () => void this.refreshNative(),
-        NATIVE_COOKIE_REFRESH_MILLISECONDS,
-      )
-    } catch (error) {
-      if (this.native === undefined && this.server === undefined) throw error
-      this.logger.warn('dsh-oidc: gateway could not renew the DSH cookie; retrying')
-      this.refreshTimer = setTimeout(
-        () => void this.refreshNative(),
-        NATIVE_COOKIE_RETRY_MILLISECONDS,
-      )
-    }
-    this.refreshTimer.unref()
-  }
-
-  private exchange(): Promise<string> {
-    const upstream = this.host.upstream()
-    const target = new URL(this.host.authenticatedUrl(upstream.href))
-    return new Promise((resolve, reject) => {
-      const send = upstream.protocol === 'https:' ? httpsRequest : httpRequest
-      const request = send(
-        {
-          host: upstream.hostname,
-          port: upstream.port,
-          method: 'GET',
-          path: `${target.pathname}${target.search}`,
-          headers: { host: this.host.publicHost },
-          rejectUnauthorized: false,
-          signal: AbortSignal.timeout(10_000),
-        },
-        (response) => {
-          response.resume()
-          const raw = response.headers['set-cookie'] ?? []
-          const native = raw
-            .map(cookiePair)
-            .find((pair) => pair?.startsWith(NATIVE_COOKIE_PREFIX) === true)
-          if (response.statusCode === 303 && native !== undefined) resolve(native)
-          else
-            reject(
-              new Error(
-                `dsh-oidc: DSH did not mint its browser cookie for the gateway (HTTP ${String(response.statusCode)})`,
-              ),
-            )
-        },
-      )
-      request.once('error', reject)
-      request.end()
-    })
   }
 
   private track(sessionId: string, socket: Duplex): () => void {
@@ -395,8 +314,7 @@ export class Gateway {
       port: upstream.port,
       method: req.method,
       path: target,
-      // A public file is fetched as an anonymous browser would, without DSH's cookie.
-      headers: upstreamHeaders(req.headers, session === undefined ? undefined : this.native, ip),
+      headers: upstreamHeaders(req.headers, ip),
       rejectUnauthorized: false,
     })
     const finish = () => {
@@ -439,7 +357,7 @@ export class Gateway {
       port: upstream.port,
       method: req.method,
       path: target,
-      headers: upstreamHeaders(req.headers, this.native, ip, true),
+      headers: upstreamHeaders(req.headers, ip, true),
       rejectUnauthorized: false,
     })
     outgoing.once('upgrade', (response, upstreamSocket, upstreamHead) => {
