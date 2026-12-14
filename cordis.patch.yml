@@ -7,7 +7,7 @@
 # DSH_OIDC_TRUSTED_PROXIES, DSH_OIDC_DIRECT_LOGIN and the others listed in the
 # README from DSH's environment. Without the required ones it refuses to start.
 #
-# DSH Web prints a bearer bootstrap URL at startup by default; behind the proxy
+# DSH Web prints its launch-token URL at startup by default; behind the gate
 # that URL must not reach logs. A patch row replaces the row's whole config, so
 # web-runtime restates upstream's values and only flips printUrl.
 - id: web-runtime
@@ -19,4 +19,4 @@
 - insert:
     - id: soffits-oidc
       name: '@soffits/dsh-oidc'
-      inject: [webServer, connection, credentials]
+      inject: [webServer, connection, connection.authentication, credentials]

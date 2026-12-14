@@ -1,8 +1,8 @@
-import type { IncomingMessage } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-credentials'
-import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
+import type {} from '@deepseek-ai/dsh-host-webserver'
 import { readFileSync } from 'node:fs'
 import { OidcAdmission, clientAddress, setGatewayClientIp, wantsNavigation } from './admission.js'
 import { failureReason } from './failure.js'
@@ -14,6 +14,7 @@ import { RuntimeCompatibilityError, assertRuntimeCompatibility } from './compati
 import { Config, resolveConfig, type Config as OidcConfig, type ResolvedConfig } from './config.js'
 import { ENVIRONMENT_FIELDS, applyEnvironment, readEnvironment } from './env.js'
 import { STATUS_AUDIT_EVENTS, sessionRoutes, statusView } from './sessions-api.js'
+import { SessionPeers } from './provider.js'
 import { OpenIdClientProtocol } from './oidc.js'
 import {
   SESSION_TABLE,
@@ -51,16 +52,18 @@ export {
   type RequestIdentityService,
 } from './identity.js'
 export const name = 'soffits-oidc'
-export const inject = ['webServer', 'connection', 'credentials']
+export const inject = ['webServer', 'connection', 'connection.authentication', 'credentials']
 
 /** Same-origin profile read for the sidebar account button; guarded by the proxy like the app. */
 export const SESSION_PATH = '/_dsh-oidc/session'
 
+type Handler = (req: IncomingMessage, res: ServerResponse) => unknown
+
 /**
- * Register Host-only OIDC routes alongside the unchanged native Connection plugin.
- * DSH_OIDC_* environment values win over the row config field by field; an
- * incomplete or invalid result throws, so no route registers and the proxy's
- * `/auth/check` subrequest fails closed.
+ * Answer the OIDC sign-in routes and register an authentication provider that
+ * admits browsers by their OIDC session. DSH_OIDC_* environment values win over the
+ * row config field by field; an incomplete or invalid result throws, so no
+ * route registers and the proxy's `/auth/check` subrequest fails closed.
  */
 export async function apply(ctx: Context, rawConfig: OidcConfig | undefined): Promise<void> {
   const rowConfig = rawConfig ?? {}
@@ -147,7 +150,6 @@ async function serve(
   const admission = new OidcAdmission(
     config,
     ctx.credentials,
-    ctx.connection,
     new OpenIdClientProtocol(config),
     ctx.logger,
     persistence,
@@ -158,25 +160,43 @@ async function serve(
     const restored = await admission.restoreSessions()
     ctx.logger.info(`dsh-oidc: restored ${String(restored)} persisted session(s)`)
   }
-  const routes: readonly WebRoute[] = [
-    { kind: 'exact', path: '/auth/login', handler: (req, res) => admission.login(req, res) },
-    { kind: 'exact', path: '/auth/callback', handler: (req, res) => admission.callback(req, res) },
-    { kind: 'exact', path: '/auth/check', handler: (req, res) => admission.check(req, res) },
-    {
-      kind: 'exact',
-      path: '/auth/signin',
-      handler: (req, res) => admission.signin(req, res),
-    },
-    { kind: 'exact', path: SESSION_PATH, handler: (req, res) => admission.session(req, res) },
-    {
-      kind: 'exact',
-      path: '/auth/logout',
-      handler: (req, res) =>
+  const routes = new Map<string, Handler>([
+    ['/auth/login', (req, res) => admission.login(req, res)],
+    ['/auth/callback', (req, res) => admission.callback(req, res)],
+    ['/auth/check', (req, res) => admission.check(req, res)],
+    ['/auth/signin', (req, res) => admission.signin(req, res)],
+    [SESSION_PATH, (req, res) => admission.session(req, res)],
+    [
+      '/auth/logout',
+      (req, res) =>
         req.method === 'POST' ? admission.logout(req, res) : admission.logoutConfirmation(req, res),
+    ],
+  ])
+  // Answered ahead of DSH's routing, as DSH's own token exchange is: its
+  // source check refuses the cross-site navigation that brings the provider's
+  // callback, and each handler makes its own Host, origin and session checks.
+  ctx.on('webserver/request', async (req, res, next) => {
+    const handler = routes.get(req.url?.split('?', 1)[0] ?? '')
+    if (handler === undefined) return next()
+    await handler(req, res)
+  })
+  const peers = new SessionPeers({
+    session: (cookie) => admission.sessionFromCookie(cookie),
+    onSessionEnd: (listener) => admission.sessions.onEnd(listener),
+    sweep: () => {
+      admission.sessions.sweep()
     },
-  ]
-  for (const route of routes)
-    ctx.effect(() => ctx.webServer.register(route), `dsh-oidc: ${route.path}`)
+    createPeer: () => ctx.connection.createPeer({ principal: { kind: 'owner' } }),
+  })
+  ctx.effect(() => {
+    peers.start()
+    return () => peers.stop()
+  }, 'dsh-oidc: session peers')
+  ctx.effect(() => ctx['connection.authentication'].register(peers), 'dsh-oidc: authentication')
+  ctx.on('webserver/upgrade', async (_req, socket, _head, peer, next) => {
+    if (peers.owns(peer)) peers.bind(peer, socket)
+    await next()
+  })
   const principalOf = (req: IncomingMessage) => admission.principalOf(req)
   const localPerson = config.localPerson
   const local =
@@ -209,19 +229,14 @@ async function serve(
     const gateway = new Gateway(
       gatewayConfig,
       {
-        routes: new Map(routes.map((route) => [route.path, route.handler])),
+        routes,
         session: (req) => admission.currentSession(req),
         signInPath: config.directLogin ? '/auth/login?nav=1' : '/auth/signin',
         wantsNavigation,
         clientIp: (req) => clientAddress(req, config.trustedProxies, true),
         markClientIp: setGatewayClientIp,
         onSessionEnd: (listener) => admission.sessions.onEnd(listener),
-        sweep: () => {
-          admission.sessions.sweep()
-        },
         upstream: () => new URL(ctx.webServer.getOrigin()),
-        authenticatedUrl: (base) => ctx.connection.authenticatedUrl(base),
-        publicHost: config.publicOrigin.host,
         publicPaths: config.publicPaths,
       },
       ctx.logger,

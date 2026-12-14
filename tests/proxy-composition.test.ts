@@ -27,7 +27,9 @@ describe('proxy and composition security examples', () => {
     expect(patch).toContain("name: '@soffits/dsh-oidc'")
     expect(patch).toContain('- id: soffits-oidc')
     expect(patch).not.toContain("name: '@deepseek-ai/dsh-client-connection'")
-    expect(patch).toContain('inject: [webServer, connection, credentials]')
+    expect(patch).toContain(
+      'inject: [webServer, connection, connection.authentication, credentials]',
+    )
     // Site values come from DSH_OIDC_* in the environment, never the shipped layer.
     const row = patch.slice(patch.indexOf('- id: soffits-oidc'))
     expect(row).not.toMatch(/^\s+(?:config|issuer|clientId|publicOrigin|allowedSubjects):/mu)
@@ -167,7 +169,7 @@ describe('proxy and composition security examples', () => {
 
   it('states shared-operator behavior and stale-cookie denial', () => {
     expect(readme).toContain('Every admitted user shares the same DSH home')
-    expect(readme).toContain('stale native DSH cookie')
+    expect(readme).toContain('is not sufficient after the OIDC session is removed')
     expect(readme).toContain('forward_auth /auth/check')
   })
 })

@@ -5,8 +5,8 @@ import type { Principal } from './policy.js'
 /**
  * Sender context: tell the model which signed-in person wrote each Web prompt.
  *
- * DSH admits every browser as one shared owner Peer, so nothing in a prompt
- * says who sent it. This plugin already knows: the browser's OIDC session
+ * Every Peer DSH admits from a browser speaks for the same owner principal,
+ * so nothing in a prompt says who sent it. This plugin already knows: the browser's OIDC session
  * cookie names a verified principal. The pieces:
  *
  * 1. `connection/request` wraps every authenticated `/api` request. When the

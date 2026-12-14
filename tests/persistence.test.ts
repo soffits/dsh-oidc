@@ -252,13 +252,16 @@ describe('plugin wiring', () => {
     let pending: Promise<unknown> = Promise.resolve()
     const ctx: Record<string, unknown> = {
       logger: { info: vi.fn(), warn: vi.fn() },
-      webServer: { register: (route: { path: string }) => routes.push(route.path) },
+      webServer: {},
       connection: {
-        authenticatedUrl: (url: string) => url,
+        createPeer: () => ({}),
         fetch: { register: () => async () => undefined },
       },
+      'connection.authentication': { register: () => async () => undefined },
       credentials: { resolve: async () => undefined },
-      on: () => undefined,
+      on: (event: string) => {
+        if (event === 'webserver/request') routes.push(event)
+      },
       emit: () => undefined,
       provide: () => () => undefined,
       effect: (factory: () => unknown) => {
@@ -291,7 +294,7 @@ describe('plugin wiring', () => {
     expect(injected).toEqual([['storageDomain']])
     await done()
     expect(opened).toEqual([sessionDomain, auditDomain])
-    expect(routes).toHaveLength(6)
+    expect(routes).toEqual(['webserver/request'])
     for (const dispose of disposers) await dispose()
     expect(close).toHaveBeenCalledTimes(2)
   })
@@ -314,7 +317,7 @@ describe('plugin wiring', () => {
     const { ctx, routes, injected } = host(undefined)
     await apply(ctx, { ...config, persistSessions: false })
     expect(injected).toEqual([])
-    expect(routes).toHaveLength(6)
+    expect(routes).toEqual(['webserver/request'])
   })
 })
 

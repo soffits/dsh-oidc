@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Needs DSH 0.3** (`>=0.3.0-alpha.1 <0.4.0`); DSH 0.2 stays on 0.3.x of this plugin. DSH 0.3 removed `connection.authenticatedUrl()`, the launch-URL bootstrap the plugin used to hand a signed-in browser to DSH, and moved sign-in into authentication providers.
+- The plugin registers an authentication provider (`connection.authentication`): a request with a live OIDC session is admitted as that session's own owner Peer, created on first use. Sign-out, revocation and expiry (swept every minute) dispose the Peer, which ends its streams and closes the WebSockets admitted for it. The browser gets no DSH cookie from the plugin any more; the callback page continues straight to the app.
+- Gateway mode no longer mints and adds DSH's launch-token cookie. It removes every DSH login cookie in both directions (`dsh-auth-*`, and now `dsh-remote-*` from QR and pairing logins), so through the gateway the plugin's session is the only credential DSH sees.
+- The sign-in paths are answered ahead of DSH's routing (`webserver/request`), because DSH 0.3's source check refuses the cross-site navigation that brings the provider's callback.
+- The startup API check now asks for `connection.authentication.register()` and `connection.createPeer()` instead of `connection.authenticatedUrl()` and `webServer.register()`.
+- The bundle row injects `connection.authentication`.
+
 ## 0.3.0-alpha.17
 
 - `@deepseek-ai/schemastery` is a peer dependency (`^3.18.5`) instead of a regular one, so installing or updating the plugin never puts a second copy of it under the plugin, which would stop its schemas matching the host's. The host provides it.

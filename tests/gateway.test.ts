@@ -20,8 +20,6 @@ import { DEFAULT_PUBLIC_PATHS, publicPaths as publicPathSet } from '../src/publi
 import type { SessionEndReason, SessionSummary, SessionView } from '../src/state.js'
 
 const PUBLIC_HOST = 'dsh.example'
-const TOKEN = 'launch-token'
-const NATIVE = 'dsh-auth-abc=minted'
 
 interface Upstream {
   server: Server
@@ -29,7 +27,6 @@ interface Upstream {
   seen: IncomingMessage[]
   bodies: string[]
   streams: ServerResponse[]
-  mintStatus: number
 }
 
 async function startUpstream(): Promise<Upstream> {
@@ -39,18 +36,9 @@ async function startUpstream(): Promise<Upstream> {
     seen: [],
     bodies: [],
     streams: [],
-    mintStatus: 303,
   }
   state.server.on('request', (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://upstream')
-    if (url.searchParams.get('token') === TOKEN) {
-      res.writeHead(state.mintStatus, {
-        location: './',
-        'set-cookie': `${NATIVE}; Path=/; HttpOnly; SameSite=Strict`,
-      })
-      res.end()
-      return
-    }
     state.seen.push(req)
     const chunks: Buffer[] = []
     req.on('data', (chunk: Buffer) => chunks.push(chunk))
@@ -66,7 +54,11 @@ async function startUpstream(): Promise<Upstream> {
         'content-type': 'text/plain',
         connection: 'keep-alive, x-private',
         'x-private': 'hop',
-        'set-cookie': ['dsh-auth-other=leak; Path=/', 'app=kept; Path=/'],
+        'set-cookie': [
+          'dsh-auth-other=leak; Path=/',
+          'dsh-remote-other=leak; Path=/',
+          'app=kept; Path=/',
+        ],
       })
       res.end(`upstream ${url.pathname}`)
     })
@@ -122,10 +114,7 @@ function fakeHost(upstream: Upstream, publicPaths: readonly string[] = DEFAULT_P
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    sweep: vi.fn(),
     upstream: () => new URL(upstream.origin),
-    authenticatedUrl: (base) => `${base}?token=${TOKEN}`,
-    publicHost: PUBLIC_HOST,
     publicPaths: publicPathSet(publicPaths),
   }
   const end = (id: string) => {
@@ -207,9 +196,9 @@ describe('gateway helpers', () => {
       expect(isLoopback(host), String(host)).toBe(false)
   })
 
-  it("replaces a client's DSH cookies with the gateway's own and keeps the rest", () => {
-    expect(rewriteCookie('a=1; dsh-auth-x=stolen; b=2', NATIVE)).toBe(`a=1; b=2; ${NATIVE}`)
-    expect(rewriteCookie(undefined, undefined)).toBe('')
+  it("drops a client's DSH credential cookies and keeps the rest", () => {
+    expect(rewriteCookie('a=1; dsh-auth-x=stolen; dsh-remote-y=paired; b=2')).toBe('a=1; b=2')
+    expect(rewriteCookie(undefined)).toBe('')
     const headers = upstreamHeaders(
       {
         host: PUBLIC_HOST,
@@ -220,21 +209,20 @@ describe('gateway helpers', () => {
         'x-dsh-oidc-client-ip': '6.6.6.6',
         origin: 'https://dsh.example',
         'sec-fetch-site': 'same-origin',
-        cookie: 'dsh-auth-y=z',
+        cookie: 'dsh-auth-y=z; s=alice',
       },
-      NATIVE,
       '192.0.2.9',
     )
     expect(headers).toEqual({
       host: PUBLIC_HOST,
       origin: 'https://dsh.example',
       'sec-fetch-site': 'same-origin',
-      cookie: NATIVE,
+      cookie: 's=alice',
       'x-dsh-oidc-client-ip': '192.0.2.9',
     })
     expect(
       downstreamHeaders({
-        'set-cookie': ['dsh-auth-q=1; Path=/', ' app=2'],
+        'set-cookie': ['dsh-auth-q=1; Path=/', 'dsh-remote-q=1; Path=/', ' app=2'],
         'keep-alive': 'timeout=5',
         'content-type': 'text/html',
       }),
@@ -243,18 +231,6 @@ describe('gateway helpers', () => {
 })
 
 describe('gateway listener', () => {
-  it('refuses to open when DSH will not mint its cookie', async () => {
-    const upstream = await startUpstream()
-    servers.push(upstream.server)
-    upstream.mintStatus = 401
-    const gateway = new Gateway({ host: '127.0.0.1', port: 0 }, fakeHost(upstream).host, {
-      info: vi.fn(),
-      warn: vi.fn(),
-    })
-    await expect(gateway.start()).rejects.toThrow(/did not mint/u)
-    expect(gateway.port).toBeUndefined()
-  })
-
   it('turns away every signed-out request and upgrade before DSH sees it', async () => {
     const { port, upstream } = await setup()
     const navigation = await send(port, '/', { 'sec-fetch-mode': 'navigate' })
@@ -280,13 +256,13 @@ describe('gateway listener', () => {
     expect(upstream.seen).toEqual([])
   })
 
-  it("streams a signed-in request to DSH with the gateway's cookie, never the client's", async () => {
+  it("streams a signed-in request to DSH with the session cookie and none of DSH's own", async () => {
     const { port, upstream } = await setup()
     const response = await send(
       port,
       '/api/echo?x=1',
       {
-        cookie: 's=alice; dsh-auth-abc=forged',
+        cookie: 's=alice; dsh-auth-abc=forged; dsh-remote-abc=paired',
         'content-type': 'application/json',
         'x-dsh-oidc-client-ip': '6.6.6.6',
       },
@@ -300,7 +276,7 @@ describe('gateway listener', () => {
     const [seen] = upstream.seen
     expect(seen?.url).toBe('/api/echo?x=1')
     expect(seen?.headers.host).toBe(PUBLIC_HOST)
-    expect(seen?.headers.cookie).toBe(`s=alice; ${NATIVE}`)
+    expect(seen?.headers.cookie).toBe('s=alice')
     expect(seen?.headers['x-dsh-oidc-client-ip']).toBe('127.0.0.1')
     expect(upstream.bodies).toEqual(['{"hello":"world"}'])
   })
@@ -309,7 +285,7 @@ describe('gateway listener', () => {
     const { port, upstream } = await setup()
     for (const path of DEFAULT_PUBLIC_PATHS) expect((await send(port, path)).status, path).toBe(200)
     expect((await send(port, '/icon-192.png', {}, 'HEAD')).status).toBe(200)
-    // The public file is fetched as an anonymous browser would: no DSH cookie, client's dropped.
+    // DSH's own credential cookies never pass, not even for a public file.
     await send(port, '/manifest.webmanifest?v=2', { cookie: 'dsh-auth-x=stolen; s=alice' })
     expect(upstream.seen.at(-1)?.url).toBe('/manifest.webmanifest?v=2')
     expect(upstream.seen.at(-1)?.headers.cookie).toBe('s=alice')
@@ -343,7 +319,7 @@ describe('gateway listener', () => {
     const { head, socket } = await rawUpgrade(port, '/api/remote.mux', 's=alice')
     expect(head).toMatch(/^HTTP\/1\.1 101/u)
     expect(head.toLowerCase()).toContain('upgrade: websocket')
-    expect(upstream.seen.at(-1)?.headers.cookie).toBe(`s=alice; ${NATIVE}`)
+    expect(upstream.seen.at(-1)?.headers.cookie).toBe('s=alice')
     socket.write('ping')
     const [echo] = (await once(socket, 'data')) as [Buffer]
     expect(echo.toString('utf8')).toBe('echo:ping')
@@ -420,9 +396,10 @@ describe('gateway mode through apply()', () => {
         register: () => () => undefined,
       },
       connection: {
-        authenticatedUrl: (base: string) => `${base}?token=${TOKEN}`,
+        createPeer: () => ({}),
         fetch: { register: () => async () => undefined },
       },
+      'connection.authentication': { register: () => async () => undefined },
       credentials: { resolve: async () => undefined },
       on: () => undefined,
       emit: () => undefined,
