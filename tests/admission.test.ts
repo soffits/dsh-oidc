@@ -707,6 +707,9 @@ describe('OIDC route admission', () => {
     expect(confirmation.captured.headers?.['content-security-policy']).toContain(
       "default-src 'none'",
     )
+    // no-referrer would make the browser post the form with `Origin: null`.
+    expect(confirmation.captured.headers?.['referrer-policy']).toBe('same-origin')
+    expect(confirmation.captured.body).not.toContain('no-referrer')
     const csrf = confirmation.captured.body?.match(/name="csrf" value="([^"]+)"/u)?.[1]
     expect(csrf).toBeDefined()
 

@@ -397,9 +397,9 @@ describe('gateway mode through apply()', () => {
       },
       connection: {
         createPeer: () => ({}),
+        authentication: { register: () => async () => undefined },
         fetch: { register: () => async () => undefined },
       },
-      'connection.authentication': { register: () => async () => undefined },
       credentials: { resolve: async () => undefined },
       on: () => undefined,
       emit: () => undefined,

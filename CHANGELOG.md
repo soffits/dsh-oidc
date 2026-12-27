@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0-alpha.2
+
+- Runs on DSH 0.4 as well as 0.3 (`>=0.3.0-alpha.1 <0.5.0`), tested against 0.4.0-rc.1 and 0.3.0-rc.5. DSH 0.4 renamed the authentication sub-service to `connection:authentication`; the plugin now reaches it as `ctx.connection.authentication`, which is the same on both.
+- The plain `/auth/logout` page works again: its referrer policy made the browser send the form with `Origin: null`, which the sign-out answered with 403. The account menu was not affected.
+
 ## 0.4.0-alpha.1
 
 - **Needs DSH 0.3** (`>=0.3.0-alpha.1 <0.4.0`); DSH 0.2 stays on 0.3.x of this plugin. DSH 0.3 removed `connection.authenticatedUrl()`, the launch-URL bootstrap the plugin used to hand a signed-in browser to DSH, and moved sign-in into authentication providers.

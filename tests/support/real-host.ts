@@ -46,7 +46,7 @@ export async function realHost(sessions: Readonly<Record<string, Principal>>) {
     sweep: () => undefined,
     createPeer: () => root.connection.createPeer({ principal: { kind: 'owner' } }),
   })
-  root['connection.authentication'].register(peers)
+  root.connection.authentication.register(peers)
   const origin = root.webServer.getOrigin()
   const entries: WebEntryUrl[] = []
   root.emit(root.webServer, 'webserver/entry-url', `${origin}/`, entries)

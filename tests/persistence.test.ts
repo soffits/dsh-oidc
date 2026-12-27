@@ -255,9 +255,9 @@ describe('plugin wiring', () => {
       webServer: {},
       connection: {
         createPeer: () => ({}),
+        authentication: { register: () => async () => undefined },
         fetch: { register: () => async () => undefined },
       },
-      'connection.authentication': { register: () => async () => undefined },
       credentials: { resolve: async () => undefined },
       on: (event: string) => {
         if (event === 'webserver/request') routes.push(event)

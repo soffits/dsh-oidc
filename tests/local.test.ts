@@ -119,6 +119,7 @@ describe('local access through apply()', () => {
       webServer: { register: () => () => undefined },
       connection: {
         createPeer: () => ({}),
+        authentication: { register: () => async () => undefined },
         fetch: {
           register: (route: (typeof fetchRoutes)[number]) => {
             fetchRoutes.push(route)
@@ -126,7 +127,6 @@ describe('local access through apply()', () => {
           },
         },
       },
-      'connection.authentication': { register: () => async () => undefined },
       credentials: { resolve: async () => undefined },
       on: (name: string, listener: Listener) => {
         if (name === 'connection/request') listeners.push(listener)

@@ -467,9 +467,12 @@ export class OidcAdmission {
     if (header(req, 'sec-fetch-site') === 'cross-site') return plain(res, 403, 'forbidden\n')
     const session = this.sessions.read(this.sessionValue(req))
     if (session === undefined) return plain(res, 401, 'unauthorized\n')
-    const html = `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Sign out</title><form method="post" action="/auth/logout"><input type="hidden" name="csrf" value="${session.csrf}"><button type="submit">Sign out</button></form>`
+    const html = `<!doctype html><meta charset="utf-8"><title>Sign out</title><form method="post" action="/auth/logout"><input type="hidden" name="csrf" value="${session.csrf}"><button type="submit">Sign out</button></form>`
     res.writeHead(200, {
       ...SECURITY_HEADERS,
+      // Under no-referrer the browser posts the form with `Origin: null`,
+      // which logout() refuses.
+      'referrer-policy': 'same-origin',
       'content-type': 'text/html; charset=utf-8',
       'content-security-policy':
         "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
