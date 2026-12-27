@@ -856,13 +856,9 @@ describe(
     it('uses the real browser for OIDC sign-in, root, API, upload, and WebSocket', async () => {
       if (page === undefined || context === undefined) throw new Error('browser context absent')
       // Provider page -> callback page -> clean root, signed in to DSH by the
-      // plugin's session alone.
-      const callback = page.waitForResponse((r) =>
-        r.url().startsWith(`${publicOrigin}/auth/callback`),
-      )
+      // plugin's session alone. The callback page's markup is covered by
+      // admission.test.ts; its body is gone here once its meta refresh runs.
       await page.goto(`${publicOrigin}/auth/login`)
-      const bootstrap = /content="0;url=([^"]+)"/u.exec(await (await callback).text())?.[1]
-      expect(bootstrap).toBe(`${publicOrigin}/`)
       await page.waitForURL(`${publicOrigin}/`, { waitUntil: 'domcontentloaded' })
       const root = await page.reload({ waitUntil: 'domcontentloaded' })
       expect(root?.status()).toBe(200)
