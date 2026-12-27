@@ -42,11 +42,11 @@ A switch for the bundle appears on the **Plugins** page, and its `soffits-oidc` 
 
 | Plugin                    | DSH                      | Node     |
 | ------------------------- | ------------------------ | -------- |
-| 0.4.x (this fork)         | `>=0.3.0-alpha.1 <0.4.0` | `>=24.9` |
+| 0.4.x (this fork)         | `>=0.3.0-alpha.1 <0.5.0` | `>=24.9` |
 | 0.3.x (this fork)         | `>=0.2.1-rc.1 <0.3.0`    | `>=24.9` |
 | 0.2.x (Senti100/dsh-oidc) | exactly `0.2.0-rc.2`     | 22       |
 
-DSH 0.3 moved sign-in into authentication providers and removed the launch-URL bootstrap that 0.3.x of this plugin used, so 0.4.x needs DSH 0.3 and 0.3.x stays on DSH 0.2. The DSH peers are a range over the 0.3 line, so new 0.3.x releases work without a new plugin release. DSH checks that range itself when the plugin is installed and at startup. On load the plugin also checks that the DSH APIs it calls exist (`ctx.effect`, `connection.authentication.register`, `connection.createPeer`, `connection.fetch.register`, `credentials.resolve`) and refuses to start, naming what is missing, if a release removed or renamed one. CI runs both acceptance tests against the newest DSH release on every push and weekly, so an upstream break shows up as a red build.
+DSH 0.3 moved sign-in into authentication providers and removed the launch-URL bootstrap that 0.3.x of this plugin used, so 0.4.x needs DSH 0.3 or 0.4 and 0.3.x stays on DSH 0.2. The DSH peers are a range over the 0.3 and 0.4 lines, so new releases of either work without a new plugin release. DSH checks that range itself when the plugin is installed and at startup. On load the plugin also checks that the DSH APIs it calls exist (`ctx.effect`, `connection.authentication.register`, `connection.createPeer`, `connection.fetch.register`, `credentials.resolve`) and refuses to start, naming what is missing, if a release removed or renamed one. CI runs both acceptance tests against the newest DSH release on every push and weekly, so an upstream break shows up as a red build.
 
 ## Configuration
 

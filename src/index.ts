@@ -192,7 +192,7 @@ async function serve(
     peers.start()
     return () => peers.stop()
   }, 'dsh-oidc: session peers')
-  ctx.effect(() => ctx['connection.authentication'].register(peers), 'dsh-oidc: authentication')
+  ctx.effect(() => ctx.connection.authentication.register(peers), 'dsh-oidc: authentication')
   ctx.on('webserver/upgrade', async (_req, socket, _head, peer, next) => {
     if (peers.owns(peer)) peers.bind(peer, socket)
     await next()

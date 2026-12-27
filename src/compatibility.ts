@@ -9,8 +9,8 @@
  */
 export const REQUIRED_SEAMS = [
   {
-    service: 'connection.authentication',
-    member: 'register',
+    service: 'connection',
+    member: 'authentication.register',
     use: 'sign-in through the OIDC session',
   },
   { service: 'connection', member: 'createPeer', use: 'one Peer per OIDC session' },

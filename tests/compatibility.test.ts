@@ -42,15 +42,17 @@ export type SeamTypes = [
   >,
 ]
 
+const CONNECTION = {
+  createPeer: () => ({}),
+  authentication: { register: () => async () => undefined },
+  fetch: { register: () => async () => undefined },
+}
+
 function host(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     effect: () => undefined,
     webServer: {},
-    connection: {
-      createPeer: () => ({}),
-      fetch: { register: () => async () => undefined },
-    },
-    'connection.authentication': { register: () => async () => undefined },
+    connection: CONNECTION,
     credentials: { resolve: async () => undefined },
     on: () => undefined,
     provide: () => () => undefined,
@@ -70,10 +72,12 @@ describe('DSH host seam check', () => {
     expect(name).toBe('soffits-oidc')
     expect(inject).toEqual(['webServer', 'connection', 'connection.authentication', 'credentials'])
     expect(typeof apply).toBe('function')
-    // The web server is injected for its request event, which has no member to check.
-    expect([...new Set(REQUIRED_SEAMS.map(({ service }) => service))].sort()).toEqual(
-      inject.filter((service) => service !== 'webServer').sort(),
-    )
+    // The web server is injected for its request event, which has no member to
+    // check, and the authentication sub-service is checked as part of connection.
+    expect([...new Set(REQUIRED_SEAMS.map(({ service }) => service))].sort()).toEqual([
+      'connection',
+      'credentials',
+    ])
   })
 
   it('declares DSH peer ranges instead of exact versions', async () => {
@@ -85,7 +89,7 @@ describe('DSH host seam check', () => {
     ] as const) {
       expect(manifest.peerDependencies[peer]).toBe(manifest.engines.dsh)
     }
-    expect(manifest.engines.dsh).toMatch(/^>=0\.3\.0-alpha\.1 <0\.4\.0-0$/u)
+    expect(manifest.engines.dsh).toMatch(/^>=0\.3\.0-alpha\.1 <0\.5\.0-0$/u)
   })
 
   it('accepts a host that provides every seam', () => {
@@ -95,17 +99,17 @@ describe('DSH host seam check', () => {
   it.each([
     [
       'connection',
-      { connection: { createPeer: 'not-a-function', fetch: { register: () => undefined } } },
+      { connection: { ...CONNECTION, createPeer: 'not-a-function' } },
       'ctx.connection.createPeer()',
     ],
     [
       'connection fetch',
-      { connection: { createPeer: () => ({}) } },
+      { connection: { ...CONNECTION, fetch: undefined } },
       'ctx.connection.fetch.register()',
     ],
     [
       'authentication',
-      { 'connection.authentication': undefined },
+      { connection: { ...CONNECTION, authentication: undefined } },
       'ctx.connection.authentication.register()',
     ],
     ['credentials', { credentials: undefined }, 'ctx.credentials.resolve()'],
