@@ -857,11 +857,17 @@ describe(
       if (page === undefined || context === undefined) throw new Error('browser context absent')
       // Provider page -> callback page -> clean root, signed in to DSH by the
       // plugin's session alone.
-      const callback = page.waitForResponse((r) =>
-        r.url().startsWith(`${publicOrigin}/auth/callback`),
-      )
+      // Read the callback body on its way through: its meta refresh navigates
+      // at once, and Chromium then no longer has the response to hand out.
+      let callbackBody = ''
+      await page.route(`${publicOrigin}/auth/callback*`, async (route) => {
+        const response = await route.fetch({ maxRedirects: 0 })
+        callbackBody = await response.text()
+        await route.fulfill({ response })
+      })
       await page.goto(`${publicOrigin}/auth/login`)
-      const bootstrap = /content="0;url=([^"]+)"/u.exec(await (await callback).text())?.[1]
+      await page.waitForURL(`${publicOrigin}/`, { waitUntil: 'domcontentloaded' })
+      const bootstrap = /content="0;url=([^"]+)"/u.exec(callbackBody)?.[1]
       expect(bootstrap).toBe(`${publicOrigin}/`)
       await page.waitForURL(`${publicOrigin}/`, { waitUntil: 'domcontentloaded' })
       const root = await page.reload({ waitUntil: 'domcontentloaded' })
