@@ -89,10 +89,6 @@ interface Page {
   mouse: { click(x: number, y: number): Promise<void> }
   waitForNavigation(options?: Record<string, unknown>): Promise<{ status(): number } | null>
   waitForURL(url: string, options?: Record<string, unknown>): Promise<void>
-  route(
-    url: string,
-    handler: (route: { continue(): Promise<void> }) => Promise<void>,
-  ): Promise<void>
   waitForResponse(
     predicate: (response: { url(): string }) => boolean,
   ): Promise<{ status(): number; text(): Promise<string> }>
@@ -860,24 +856,9 @@ describe(
     it('uses the real browser for OIDC sign-in, root, API, upload, and WebSocket', async () => {
       if (page === undefined || context === undefined) throw new Error('browser context absent')
       // Provider page -> callback page -> clean root, signed in to DSH by the
-      // plugin's session alone.
-      // The callback page's meta refresh navigates at once, and Chromium then
-      // drops the body: hold that navigation until the body has been read.
-      let bodyRead = (): void => undefined
-      const held = new Promise<void>((resolve) => {
-        bodyRead = resolve
-      })
-      await page.route(`${publicOrigin}/`, async (route) => {
-        await held
-        await route.continue()
-      })
-      const callback = page.waitForResponse((r) =>
-        r.url().startsWith(`${publicOrigin}/auth/callback`),
-      )
+      // plugin's session alone. The callback page's markup is covered by
+      // admission.test.ts; its body is gone here once its meta refresh runs.
       await page.goto(`${publicOrigin}/auth/login`)
-      const bootstrap = /content="0;url=([^"]+)"/u.exec(await (await callback).text())?.[1]
-      bodyRead()
-      expect(bootstrap).toBe(`${publicOrigin}/`)
       await page.waitForURL(`${publicOrigin}/`, { waitUntil: 'domcontentloaded' })
       const root = await page.reload({ waitUntil: 'domcontentloaded' })
       expect(root?.status()).toBe(200)
